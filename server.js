@@ -262,6 +262,14 @@ function parseDateTime(utterance, timezoneOffsetMinutes) {
   return baseDate;
 }
 
+function currentLocalDateTime(timezoneOffsetMinutes) {
+  return applyOffset(new Date(), timezoneOffsetMinutes);
+}
+
+function parseDateTimeOrNow(utterance, timezoneOffsetMinutes) {
+  return parseDateTime(utterance, timezoneOffsetMinutes) ?? currentLocalDateTime(timezoneOffsetMinutes);
+}
+
 function detectEventType(utterance) {
   const l = utterance.toLowerCase();
   if (l.includes('сон') || l.includes('спал') || l.includes('поспал')) return 'sleep';
@@ -378,11 +386,14 @@ async function sendTelegramMessage(chatId, text) {
 function helpText() {
   return (
     'Я записываю события в MamaSmile.\n\n' +
-    'Можно написать:\n' +
-    '• запиши сон сейчас\n' +
+    'Можно написать без слова “сейчас” — если времени нет, поставлю текущее время:\n' +
+    '• сон\n' +
+    '• бутылочка\n' +
+    '• кормление грудью левая\n' +
+    '• мокрый подгузник\n\n' +
+    'Можно указать время явно:\n' +
     '• бутылочка сегодня в 10\n' +
-    '• кормление грудью сейчас\n' +
-    '• мокрый подгузник сейчас\n\n' +
+    '• грязный памперс вчера в 20:30\n\n' +
     'Для привязки пришлите 6-значный код из приложения.'
   );
 }
@@ -460,7 +471,7 @@ async function processMessage({ chatId, telegramUserId, text }) {
     await saveSessionToDb(sessionId, telegramKey, sessionState);
     return (
       'Что записать: сон, кормление грудью, бутылочку или подгузник?\n' +
-      'Например: “запиши сон сейчас”.'
+      'Например: “сон” или “бутылочка”.'
     );
   }
 
@@ -514,66 +525,44 @@ async function processMessage({ chatId, telegramUserId, text }) {
 
   if (sessionState.eventType === 'sleep') {
     if (!payload.start && sessionState.step !== 'ask_end') {
-      const dt = parseDateTime(utterance, tzOffset);
-      if (dt) {
-        payload.start = dt.toISOString();
-        sessionState.payload = payload;
-        sessionState.step = 'ask_end';
-        reply = 'Когда закончился сон? Например: “в 8:30” или “сейчас”.';
-      } else {
-        sessionState.step = 'ask_start';
-        reply = 'Во сколько начался сон? Например: “сегодня в 10” или “сейчас”.';
-      }
+      const dt = parseDateTimeOrNow(utterance, tzOffset);
+      payload.start = dt.toISOString();
+      sessionState.payload = payload;
+      sessionState.step = 'ask_end';
+      reply = 'Когда закончился сон? Например: “в 8:30”. Если времени нет, поставлю текущее.';
     } else if (sessionState.step === 'ask_start' || !payload.start) {
-      const dt = parseDateTime(utterance, tzOffset);
-      if (dt) {
-        payload.start = dt.toISOString();
-        sessionState.payload = payload;
-        sessionState.step = 'ask_end';
-        reply = 'Когда закончился сон? Например: “в 8:30” или “сейчас”.';
-      } else {
-        reply = 'Я не понял время начала. Напишите: “сегодня в 10” или “сейчас”.';
-      }
+      const dt = parseDateTimeOrNow(utterance, tzOffset);
+      payload.start = dt.toISOString();
+      sessionState.payload = payload;
+      sessionState.step = 'ask_end';
+      reply = 'Когда закончился сон? Например: “в 8:30”. Если времени нет, поставлю текущее.';
     } else if (sessionState.step === 'ask_end' && !payload.end) {
-      const dt = parseDateTime(utterance, tzOffset);
-      if (dt) {
-        payload.end = dt.toISOString();
-        const ok = await insertSleep(childId, new Date(payload.start), new Date(payload.end));
-        if (ok) {
-          await clearSession(sessionId, telegramKey);
-          return 'Сон записан.';
-        }
-        reply = 'Не удалось записать сон. Попробуйте позже или через приложение.';
-      } else {
-        reply = 'Я не понял время окончания. Напишите: “в 8:30” или “сейчас”.';
+      const dt = parseDateTimeOrNow(utterance, tzOffset);
+      payload.end = dt.toISOString();
+      const ok = await insertSleep(childId, new Date(payload.start), new Date(payload.end));
+      if (ok) {
+        await clearSession(sessionId, telegramKey);
+        return 'Сон записан.';
       }
+      reply = 'Не удалось записать сон. Попробуйте позже или через приложение.';
     }
   }
 
   if (sessionState.eventType === 'bottle') {
     if (!payload.start && sessionState.step !== 'ask_end') {
-      const dt = parseDateTime(utterance, tzOffset);
-      if (dt) {
-        payload.start = dt.toISOString();
-        sessionState.payload = payload;
-        sessionState.step = 'ask_end';
-        reply = 'Когда закончилась бутылочка? Напишите время или “сейчас”.';
-      } else {
-        sessionState.step = 'ask_start';
-        reply = 'Во сколько началась бутылочка? Например: “сегодня в 10” или “сейчас”.';
-      }
+      const dt = parseDateTimeOrNow(utterance, tzOffset);
+      payload.start = dt.toISOString();
+      sessionState.payload = payload;
+      sessionState.step = 'ask_end';
+      reply = 'Когда закончилась бутылочка? Можно написать время, например “в 10:20”. Если времени нет, поставлю текущее.';
     } else if (sessionState.step === 'ask_start' || !payload.start) {
-      const dt = parseDateTime(utterance, tzOffset);
-      if (dt) {
-        payload.start = dt.toISOString();
-        sessionState.payload = payload;
-        sessionState.step = 'ask_end';
-        reply = 'Когда закончилась бутылочка? Напишите время или “сейчас”.';
-      } else {
-        reply = 'Я не понял время начала. Напишите: “сегодня в 10” или “сейчас”.';
-      }
+      const dt = parseDateTimeOrNow(utterance, tzOffset);
+      payload.start = dt.toISOString();
+      sessionState.payload = payload;
+      sessionState.step = 'ask_end';
+      reply = 'Когда закончилась бутылочка? Можно написать время, например “в 10:20”. Если времени нет, поставлю текущее.';
     } else if (sessionState.step === 'ask_end' && !payload.end) {
-      const dt = parseDateTime(utterance, tzOffset) ?? applyOffset(new Date(), tzOffset);
+      const dt = parseDateTimeOrNow(utterance, tzOffset);
       payload.end = dt.toISOString();
       const ok = await insertBottle(childId, new Date(payload.start), new Date(payload.end));
       if (ok) {
@@ -586,28 +575,19 @@ async function processMessage({ chatId, telegramUserId, text }) {
 
   if (sessionState.eventType === 'feeding') {
     if (!payload.start && sessionState.step !== 'ask_end') {
-      const dt = parseDateTime(utterance, tzOffset);
-      if (dt) {
-        payload.start = dt.toISOString();
-        sessionState.payload = payload;
-        sessionState.step = 'ask_end';
-        reply = 'Когда закончилось кормление? Напишите время или “сейчас”.';
-      } else {
-        sessionState.step = 'ask_start';
-        reply = 'Во сколько началось кормление грудью? Например: “сегодня в 10” или “сейчас”.';
-      }
+      const dt = parseDateTimeOrNow(utterance, tzOffset);
+      payload.start = dt.toISOString();
+      sessionState.payload = payload;
+      sessionState.step = 'ask_end';
+      reply = 'Когда закончилось кормление? Можно написать время, например “в 10:20”. Если времени нет, поставлю текущее.';
     } else if (sessionState.step === 'ask_start' || !payload.start) {
-      const dt = parseDateTime(utterance, tzOffset);
-      if (dt) {
-        payload.start = dt.toISOString();
-        sessionState.payload = payload;
-        sessionState.step = 'ask_end';
-        reply = 'Когда закончилось кормление? Напишите время или “сейчас”.';
-      } else {
-        reply = 'Я не понял время начала. Напишите: “сегодня в 10” или “сейчас”.';
-      }
+      const dt = parseDateTimeOrNow(utterance, tzOffset);
+      payload.start = dt.toISOString();
+      sessionState.payload = payload;
+      sessionState.step = 'ask_end';
+      reply = 'Когда закончилось кормление? Можно написать время, например “в 10:20”. Если времени нет, поставлю текущее.';
     } else if (sessionState.step === 'ask_end' && !payload.end) {
-      const dt = parseDateTime(utterance, tzOffset) ?? applyOffset(new Date(), tzOffset);
+      const dt = parseDateTimeOrNow(utterance, tzOffset);
       payload.end = dt.toISOString();
       sessionState.payload = payload;
       sessionState.step = 'ask_breast';
@@ -632,9 +612,14 @@ async function processMessage({ chatId, telegramUserId, text }) {
       const type = detectNappyType(utterance);
       if (type) {
         payload.type = type;
-        sessionState.payload = payload;
-        sessionState.step = 'ask_time';
-        reply = 'Во сколько был подгузник? Например: “сегодня в 10” или “сейчас”.';
+        const dt = parseDateTimeOrNow(utterance, tzOffset);
+        payload.time = dt.toISOString();
+        const ok = await insertNappy(childId, new Date(payload.time), payload.type);
+        if (ok) {
+          await clearSession(sessionId, telegramKey);
+          return 'Подгузник записан.';
+        }
+        reply = 'Не удалось записать подгузник. Попробуйте позже или через приложение.';
       } else {
         sessionState.step = 'ask_type';
         reply = 'Какой подгузник: мокрый, грязный, чистый или смешанный?';
@@ -643,14 +628,19 @@ async function processMessage({ chatId, telegramUserId, text }) {
       const type = detectNappyType(utterance);
       if (type) {
         payload.type = type;
-        sessionState.payload = payload;
-        sessionState.step = 'ask_time';
-        reply = 'Во сколько был подгузник? Например: “сегодня в 10” или “сейчас”.';
+        const dt = parseDateTimeOrNow(utterance, tzOffset);
+        payload.time = dt.toISOString();
+        const ok = await insertNappy(childId, new Date(payload.time), payload.type);
+        if (ok) {
+          await clearSession(sessionId, telegramKey);
+          return 'Подгузник записан.';
+        }
+        reply = 'Не удалось записать подгузник. Попробуйте позже или через приложение.';
       } else {
         reply = 'Я не понял тип. Напишите: мокрый, грязный, чистый или смешанный.';
       }
     } else if (sessionState.step === 'ask_time' && !payload.time) {
-      const dt = parseDateTime(utterance, tzOffset) ?? applyOffset(new Date(), tzOffset);
+      const dt = parseDateTimeOrNow(utterance, tzOffset);
       payload.time = dt.toISOString();
       const ok = await insertNappy(childId, new Date(payload.time), payload.type);
       if (ok) {
